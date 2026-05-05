@@ -176,6 +176,17 @@ static void send_set_raddr(struct stream *strm, const struct sa *raddr)
 }
 
 
+static void send_set_rtp_raddr(struct stream *strm, const struct sa *raddr)
+{
+	debug("stream: set RTP remote addr for '%s': %J\n",
+	     media_name(strm->type), raddr);
+
+	mtx_lock(strm->tx.lock);
+	strm->tx.raddr_rtp = *raddr;
+	mtx_unlock(strm->tx.lock);
+}
+
+
 static bool mnat_ready(const struct stream *strm)
 {
 	if (strm->mnat && strm->mnat->wait_connected)
@@ -459,6 +470,23 @@ static void update_all_remote_addr(struct list *streaml,
 }
 
 
+static void update_all_remote_rtp_addr(struct list *streaml,
+				       const struct sa *raddr)
+{
+	struct le *le;
+
+	for (le = streaml->head; le; le = le->next) {
+
+		struct stream *strm = le->data;
+
+		if (bundle_state(stream_bundle(strm)) == BUNDLE_MUX) {
+
+			send_set_rtp_raddr(strm, raddr);
+		}
+	}
+}
+
+
 void stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
 			   const struct sa *raddr2)
 {
@@ -509,6 +537,36 @@ void stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
 	}
 
 	stream_enable_tx(strm, true);
+}
+
+
+void stream_update_rtp_peer(struct stream *strm, const struct sa *raddr)
+{
+	struct sa prev;
+	bool changed;
+
+	if (!strm || !sa_isset(raddr, SA_ALL))
+		return;
+
+	/* Don't override an address chosen by ICE/media-NAT. */
+	if (strm->mnat_connected)
+		return;
+
+	mtx_lock(strm->tx.lock);
+	sa_cpy(&prev, &strm->tx.raddr_rtp);
+	changed = !sa_cmp(&strm->tx.raddr_rtp, raddr, SA_ALL);
+	if (changed)
+		strm->tx.raddr_rtp = *raddr;
+	mtx_unlock(strm->tx.lock);
+
+	if (!changed)
+		return;
+
+	debug("stream: latched RTP peer for '%s': %J -> %J\n",
+	      media_name(strm->type), &prev, raddr);
+
+	if (bundle_state(stream_bundle(strm)) == BUNDLE_BASE)
+		update_all_remote_rtp_addr(strm->le.list, raddr);
 }
 
 

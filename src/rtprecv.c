@@ -60,6 +60,7 @@ enum work_type {
 	WORK_RTPESTAB,
 	WORK_PTCHANGED,
 	WORK_MNATCONNH,
+	WORK_RTPPEER,
 };
 
 
@@ -76,6 +77,7 @@ struct work {
 			struct sa raddr1;
 			struct sa raddr2;
 		} mnat;
+		struct sa rtppeer;
 	} u;
 };
 
@@ -164,6 +166,27 @@ static void pass_mnat_work(struct rtp_receiver *rx, const struct sa *raddr1,
 	w->rx   = rx;
 	sa_cpy(&w->u.mnat.raddr1, raddr1);
 	sa_cpy(&w->u.mnat.raddr2, raddr2);
+
+	re_thread_async_main_id((intptr_t)rx, NULL, async_work_main, w);
+}
+
+
+static void pass_rtppeer_work(struct rtp_receiver *rx, const struct sa *raddr)
+{
+	struct work *w;
+
+	if (!re_atomic_rlx(&rx->run)) {
+		stream_update_rtp_peer(rx->strm, raddr);
+		return;
+	}
+
+	w = mem_zalloc(sizeof(*w), work_destructor);
+	if (!w)
+		return;
+
+	w->type = WORK_RTPPEER;
+	w->rx   = rx;
+	sa_cpy(&w->u.rtppeer, raddr);
 
 	re_thread_async_main_id((intptr_t)rx, NULL, async_work_main, w);
 }
@@ -444,6 +467,8 @@ void rtprecv_decode(const struct sa *src, const struct rtp_header *hdr,
 	metric_add_packet(rx->metric, mbuf_get_left(mb));
 
 	if (!rx->rtp_estab) {
+		pass_rtppeer_work(rx, src);
+
 		if (rx->rtpestabh) {
 			debug("rtprecv: incoming rtp for '%s' established, "
 			      "receiving from %J\n", rx->name, src);
@@ -921,6 +946,9 @@ static void async_work_main(int err, void *arg)
 			stream_mnat_connected(rx->strm,
 					      &w->u.mnat.raddr1,
 					      &w->u.mnat.raddr2);
+			break;
+		case WORK_RTPPEER:
+			stream_update_rtp_peer(rx->strm, &w->u.rtppeer);
 			break;
 		default:
 			break;
